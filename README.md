@@ -43,6 +43,19 @@ reports the live hash. Build with `mops install`, then the command shown.
 
 The ICP ledger's tags are on the `icp-pool` branch; the ckBTC ledger's and the directory's are on `main`.
 
+Both ledgers have since been upgraded by DAO proposal: to the hardening release (MPV proposals 8
+and 9), then to the receive release (MPV proposals 12 and 13), which they run today. The source of
+both releases, and the build that reproduces each module, is in
+[Menese-Protocol/Menese-Private-Swaps](https://github.com/Menese-Protocol/Menese-Private-Swaps) at
+`76f7a7e` (`build.sh`, checked by `verify-build.sh` against `MODULE-HASHES.txt`):
+
+| Module | Release | sha256 (`.wasm.gz`, as installed) |
+|---|---|---|
+| ICP ledger | hardening | `96eaf303ad2eefb3ddee0c0eabeadf2a49af6ddcf00688ca351f0af4d6d6252e` |
+| ICP ledger | receive (live) | `01691ae556383f03f0a664cc1be850536f6bac64fa42f64a22677051b97c904a` |
+| ckBTC ledger | hardening | `a608cb5545c23dfc2818bdf5aed163d7029496d9c92044c0cc58110b12d8622b` |
+| ckBTC ledger | receive (live) | `e0af3bc35a3e29ec8abef45fddb5e88e1fdbd17b969ee2c267c3bfd507881d18` |
+
 Once the SNS that controls them exists, each ledger and the directory hands its administrator
 role to that SNS's governance canister by itself, once and for good: a timer checks that SNS
 root is the sole controller, that root lists the canister, and that NNS SNS-W lists that SNS.
