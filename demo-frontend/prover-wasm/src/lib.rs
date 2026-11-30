@@ -95,6 +95,55 @@ pub fn note_nullifier_hex(nk_hex: &str, rho_hex: &str) -> Result<String, JsValue
     Ok(f_to_hex(&derive_nf(&cfg, f_from_wire(nk_hex)?, f_from_wire(rho_hex)?)))
 }
 
+/// A tree checkpoint as the pool serves it (`note_tree_checkpoint`): the frontier after the first
+/// `next_index` leaves, `TREE_LEVELS * TREE_ARITY` lanes, row-major (level, slot), each 32-byte
+/// little-endian hex. Only the completed left siblings are read (see `FrontierTree`).
+#[derive(Deserialize)]
+struct TreeStart {
+    filled: Vec<String>,
+    next_index: u64,
+}
+
+/// The tree from `start` (the empty tree at leaf 0 when there is none) and the leaves from it on.
+fn frontier_tree(cfg_tree: &TreeCfg, start: Option<&TreeStart>, leaves: &[String]) -> Result<FrontierTree, JsValue> {
+    let leaves: Vec<F> = leaves
+        .iter()
+        .map(|h| f_from_hex(h).ok_or_else(|| err("bad leaf hex")))
+        .collect::<Result<_, _>>()?;
+    let (filled, at) = match start {
+        None => (IncrementalTree::new(cfg_tree).filled, 0),
+        Some(t) => {
+            if t.filled.len() != TREE_LEVELS * TREE_ARITY {
+                return Err(err("bad checkpoint: wrong lane count"));
+            }
+            let lanes: Vec<F> = t
+                .filled
+                .iter()
+                .map(|h| f_from_hex(h).ok_or_else(|| err("bad checkpoint lane hex")))
+                .collect::<Result<_, _>>()?;
+            let rows = lanes
+                .chunks(TREE_ARITY)
+                .map(|c| <[F; TREE_ARITY]>::try_from(c).expect("chunks of ARITY"))
+                .collect();
+            (rows, t.next_index)
+        }
+    };
+    if at.checked_add(leaves.len() as u64).is_none_or(|end| end > TREE_CAPACITY) {
+        return Err(err("tree full"));
+    }
+    Ok(FrontierTree::new(cfg_tree, &filled, at, &leaves))
+}
+
+/// Root of the note tree from a checkpoint (`start_json`: the pool's `note_tree_checkpoint`, or
+/// `null` for the empty tree) and the leaves after it, in order. A client compares it with the
+/// latest block's `note_root_after` before it trusts the checkpoint.
+#[wasm_bindgen]
+pub fn tree_root_from(start_json: &str, leaves_json: &str) -> Result<String, JsValue> {
+    let start: Option<TreeStart> = serde_json::from_str(start_json).map_err(|_| err("bad checkpoint json"))?;
+    let leaves: Vec<String> = serde_json::from_str(leaves_json).map_err(|_| err("bad leaves json"))?;
+    Ok(f_to_hex(&frontier_tree(&poseidon_config_tree(), start.as_ref(), &leaves)?.root()))
+}
+
 /// Root of the note tree rebuilt from the PUBLIC commitment log.
 #[wasm_bindgen]
 pub fn tree_root(leaves_json: &str) -> Result<String, JsValue> {
@@ -272,8 +321,12 @@ struct OutNote {
 
 #[derive(Deserialize)]
 struct TransferWitness {
-    /// the full public commitment log, in order (rebuilt by the client from public blocks)
+    /// the public commitment log in order: from leaf 0, or from `start.next_index` when a
+    /// checkpoint is given (rebuilt by the client from public blocks)
     leaves: Vec<String>,
+    /// the pool's tree checkpoint the leaves continue; absent: the leaves start at leaf 0
+    #[serde(default)]
+    start: Option<TreeStart>,
     in1: InNote,
     in2: InNote,
     out1: OutNote,
@@ -309,13 +362,8 @@ pub fn prove_transfer(pk_bytes: &[u8], witness_json: &str) -> Result<String, JsV
     // wrapper and then silently anchors under the wrong permutation, so the two are kept distinct
     // and named here.
     let cfg_tree = poseidon_config_tree();
-    let leaves: Vec<F> = w
-        .leaves
-        .iter()
-        .map(|h| f_from_hex(h).ok_or_else(|| err("bad leaf hex")))
-        .collect::<Result<_, _>>()?;
-    let tree = DenseTree { leaves };
-    let anchor = tree.root(&cfg_tree);
+    let tree = frontier_tree(&cfg_tree, w.start.as_ref(), &w.leaves)?;
+    let anchor = tree.root();
 
     let parse_in = |n: &InNote| -> Result<(Note, Vec<[F; TREE_ARITY]>, Vec<usize>), JsValue> {
         let note = Note {
@@ -325,10 +373,10 @@ pub fn prove_transfer(pk_bytes: &[u8], witness_json: &str) -> Result<String, JsV
             rcm: f_from_wire(&n.rcm)?,
         };
         let cm = note.cm(&cfg);
-        if n.index >= tree.leaves.len() || tree.leaves[n.index] != cm {
+        if tree.leaf(n.index as u64) != Some(cm) {
             return Err(err("input note commitment not found at claimed index"));
         }
-        let (rows, pos) = tree.path(&cfg_tree, n.index);
+        let (rows, pos) = tree.path(n.index as u64).ok_or_else(|| err("input note before the checkpoint"))?;
         Ok((note, rows, pos))
     };
     let (in1, rows1, pos1) = parse_in(&w.in1)?;
@@ -565,3 +613,33 @@ pub fn spike_transfer_prove() -> String {
         t1 - t0, t2 - t1, t3 - t2, ok
     )
 }
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+
+    fn hexes(xs: &[F]) -> Vec<String> {
+        xs.iter().map(f_to_hex).collect()
+    }
+
+    /// The root from a checkpoint and the leaves after it, through the JSON a client sends, equals
+    /// the root from every leaf, on both sides of a page of 512.
+    #[test]
+    fn root_from_a_checkpoint_equals_the_root_from_every_leaf() {
+        let cfg_tree = poseidon_config_tree();
+        let all: Vec<F> = (0..700u64).map(|i| F::from(i * 7919 + 13)).collect();
+        let whole = tree_root(&serde_json::to_string(&hexes(&all)).unwrap()).unwrap();
+        assert_eq!(tree_root_from("null", &serde_json::to_string(&hexes(&all)).unwrap()).unwrap(), whole);
+        for start in [1usize, 511, 512, 513, 699, 700] {
+            let mut t = IncrementalTree::new(&cfg_tree);
+            for l in &all[..start] {
+                t.append(&cfg_tree, *l);
+            }
+            let lanes: Vec<String> = t.filled.iter().flat_map(|row| row.iter().map(f_to_hex)).collect();
+            let checkpoint = serde_json::json!({ "filled": lanes, "next_index": start, "root": f_to_hex(&t.root) });
+            let rest = serde_json::to_string(&hexes(&all[start..])).unwrap();
+            assert_eq!(tree_root_from(&checkpoint.to_string(), &rest).unwrap(), whole, "start {start}");
+        }
+    }
+}
+

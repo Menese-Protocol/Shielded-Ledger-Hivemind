@@ -339,6 +339,122 @@ impl DenseTree {
     }
 }
 
+/// A tree known from a checkpoint (an `IncrementalTree` frontier at leaf index `start`) and every
+/// leaf from `start` on: enough for the root and for the path of any leaf at or after `start`,
+/// hashing only those leaves. The pool keeps such a checkpoint per page of its note log
+/// (`note_tree_checkpoint`), so a client that reads the log from a page on never needs the leaves
+/// before it.
+///
+/// Only the completed left siblings of the frontier are read: `filled[lvl][j]` for
+/// `j < (start / ARITY^lvl) % ARITY`. The slot at that position holds a node that was still
+/// growing when the frontier was taken, and slots after it are stale (as in `IncrementalTree`).
+/// The node that straddles `start` is recomputed from its children. Agreement with `DenseTree`
+/// over the full leaf list is pinned by `tests/frontier_tree.rs`.
+pub struct FrontierTree {
+    zeros: Vec<F>,
+    /// levels[lvl] = (index of the first node held, the nodes from that index on); the first index
+    /// is the start of the row holding `start`'s ancestor, so every row at or after it is whole.
+    levels: Vec<(u64, Vec<F>)>,
+    start: u64,
+    end: u64,
+}
+
+impl FrontierTree {
+    /// `filled` is the frontier at `start` (`TREE_LEVELS` rows); `leaves[i]` is leaf `start + i`.
+    pub fn new(cfg_tree: &TreeCfg, filled: &[[F; TREE_ARITY]], start: u64, leaves: &[F]) -> Self {
+        assert_eq!(filled.len(), TREE_LEVELS, "a frontier has one row per level");
+        let end = start + leaves.len() as u64;
+        assert!(end <= TREE_CAPACITY, "tree full");
+        let zeros = zero_hashes(cfg_tree);
+        let arity = TREE_ARITY as u64;
+        let mut levels: Vec<(u64, Vec<F>)> = Vec::with_capacity(TREE_LEVELS + 1);
+        // level 0: the completed leaves before `start` in its row, then the leaves from `start`
+        let pos = (start % arity) as usize;
+        let mut nodes: Vec<F> = filled[0][..pos].to_vec();
+        nodes.extend_from_slice(leaves);
+        let mut base = start - pos as u64;
+        for lvl in 0..TREE_LEVELS {
+            // the next level's first node is the parent of this level's first row
+            let parent_base = base / arity;
+            let rows = (nodes.len() as u64).div_ceil(arity);
+            let mut computed = Vec::with_capacity(rows as usize);
+            for r in 0..rows {
+                let mut row = [zeros[lvl]; TREE_ARITY];
+                for (j, slot) in row.iter_mut().enumerate() {
+                    if let Some(v) = nodes.get((r * arity) as usize + j) {
+                        *slot = *v;
+                    }
+                }
+                computed.push(merkle_compress(cfg_tree, &row));
+            }
+            levels.push((base, nodes));
+            if lvl + 1 == TREE_LEVELS {
+                levels.push((parent_base, computed));
+                break;
+            }
+            // above: the completed left siblings of the parent's row, then the parents computed here
+            let ppos = (parent_base % arity) as usize;
+            let mut next: Vec<F> = filled[lvl + 1][..ppos].to_vec();
+            next.extend(computed);
+            nodes = next;
+            base = parent_base - ppos as u64;
+        }
+        FrontierTree { zeros, levels, start, end }
+    }
+
+    fn node(&self, lvl: usize, idx: u64) -> F {
+        let (base, nodes) = &self.levels[lvl];
+        if idx >= *base {
+            if let Some(v) = nodes.get((idx - base) as usize) {
+                return *v;
+            }
+        }
+        self.zeros[lvl]
+    }
+
+    pub fn start(&self) -> u64 {
+        self.start
+    }
+
+    /// One past the last leaf.
+    pub fn end(&self) -> u64 {
+        self.end
+    }
+
+    pub fn root(&self) -> F {
+        self.node(TREE_LEVELS, 0)
+    }
+
+    pub fn leaf(&self, index: u64) -> Option<F> {
+        if index < self.start || index >= self.end {
+            return None;
+        }
+        Some(self.node(0, index))
+    }
+
+    /// The path of leaf `index`, in `DenseTree::path`'s shape; None for a leaf before `start` or
+    /// after the last.
+    pub fn path(&self, index: u64) -> Option<(Vec<[F; TREE_ARITY]>, Vec<usize>)> {
+        self.leaf(index)?;
+        let arity = TREE_ARITY as u64;
+        let mut rows = Vec::with_capacity(TREE_LEVELS);
+        let mut positions = Vec::with_capacity(TREE_LEVELS);
+        let mut idx = index;
+        for lvl in 0..TREE_LEVELS {
+            let pos = idx % arity;
+            let base = idx - pos;
+            let mut row = [self.zeros[lvl]; TREE_ARITY];
+            for (j, slot) in row.iter_mut().enumerate() {
+                *slot = self.node(lvl, base + j as u64);
+            }
+            rows.push(row);
+            positions.push(pos as usize);
+            idx /= arity;
+        }
+        Some((rows, positions))
+    }
+}
+
 // ---------- circuit gadget helpers ----------
 
 fn hash_n_gadget(
