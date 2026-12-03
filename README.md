@@ -44,17 +44,23 @@ reports the live hash. Build with `mops install`, then the command shown.
 The ICP ledger's tags are on the `icp-pool` branch; the ckBTC ledger's and the directory's are on `main`.
 
 Both ledgers have since been upgraded by DAO proposal: to the hardening release (MPV proposals 8
-and 9), then to the receive release (MPV proposals 12 and 13), which they run today. The source of
-both releases, and the build that reproduces each module, is in
+and 9), then to the receive release (MPV proposals 12 and 13), then to the tree checkpoint release
+(MPV proposals 18 and 19), which they run today. MPV proposals 21 and 22 propose the anchor release,
+which requires a withdrawal to be proven against the ledger's current root. The source of every
+release, and the build that reproduces each module, is in
 [Menese-Protocol/Menese-Private-Swaps](https://github.com/Menese-Protocol/Menese-Private-Swaps) at
-`76f7a7e` (`build.sh`, checked by `verify-build.sh` against `MODULE-HASHES.txt`):
+`96c2f4e` (`build.sh`, checked by `verify-build.sh` against `MODULE-HASHES.txt`):
 
 | Module | Release | sha256 (`.wasm.gz`, as installed) |
 |---|---|---|
 | ICP ledger | hardening | `96eaf303ad2eefb3ddee0c0eabeadf2a49af6ddcf00688ca351f0af4d6d6252e` |
-| ICP ledger | receive (live) | `01691ae556383f03f0a664cc1be850536f6bac64fa42f64a22677051b97c904a` |
+| ICP ledger | receive | `01691ae556383f03f0a664cc1be850536f6bac64fa42f64a22677051b97c904a` |
+| ICP ledger | tree checkpoints (live) | `c90ee2069df11d1749dfb66607d28a69c24cedf03976c147747ea1d7e6412f50` |
+| ICP ledger | anchor (MPV 21) | `4cd9f5277d21d34d8eed498d93e23dc2b4199463b4a2cc36e6b35599e79c170e` |
 | ckBTC ledger | hardening | `a608cb5545c23dfc2818bdf5aed163d7029496d9c92044c0cc58110b12d8622b` |
-| ckBTC ledger | receive (live) | `e0af3bc35a3e29ec8abef45fddb5e88e1fdbd17b969ee2c267c3bfd507881d18` |
+| ckBTC ledger | receive | `e0af3bc35a3e29ec8abef45fddb5e88e1fdbd17b969ee2c267c3bfd507881d18` |
+| ckBTC ledger | tree checkpoints (live) | `ce665aca7e540a10e46b9b5a64fa6aa195da01719d3382d01898a0545d7d4300` |
+| ckBTC ledger | anchor (MPV 22) | `d7f0c4ceb936b26f9d91f6334bcc7adcaa86209eb99c2f4a8b15a2b0f3fcdacc` |
 
 Once the SNS that controls them exists, each ledger and the directory hands its administrator
 role to that SNS's governance canister by itself, once and for good: a timer checks that SNS
